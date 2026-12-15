@@ -34,8 +34,8 @@ android {
     defaultConfig {
         applicationId = "com.koma.reader"
 
-        versionCode = 85
-        versionName = "1.1.0"
+        versionCode = 86
+        versionName = "1.1.1"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getLatestCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getLatestCommitSha()}\"")

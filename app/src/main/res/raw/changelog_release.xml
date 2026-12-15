@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.1.1" changeDate="Dec 15,2026">
+        <changelogtext>[b]Fixed: Keiyoushi extensions crash[/b]</changelogtext>
+        <changelogtext>Fixed NoClassDefFoundError okhttp3/zstd/Zstd that crashed browsing with Keiyoushi lib 1.6 extensions</changelogtext>
+        <changelogtext>[b]Security: NSFW (18+) sources hidden by default[/b]</changelogtext>
+        <changelogtext>NSFW sources and extensions no longer appear unless enabled in Settings → Browse (protected by app lock); Koma only provides the platform and does not host, endorse, or produce any extension</changelogtext>
+    </changelogversion>
+    <changelogversion versionName="1.1.0" changeDate="Dec 15,2026">
+        <changelogtext>[b]Fixed: Keiyoushi extensions not showing / not installable[/b]</changelogtext>
+        <changelogtext>Supports the new protobuf index.pb repository format; 1700+ Keiyoushi extensions are back</changelogtext>
+        <changelogtext>[b]Fixed: lib 1.6 extensions rejected[/b]</changelogtext>
+        <changelogtext>Fixes the "Lib version is 1.600000023841858..." floating point bug and adds extension lib 1.5/1.6 support</changelogtext>
+        <changelogtext>[b]Fixed: IgnoreGzipInterceptor crash[/b]</changelogtext>
+        <changelogtext>Browsing Popular/Latest on Keiyoushi sources no longer crashes</changelogtext>
+        <changelogtext>[b]Added: Source API 1.6[/b]</changelogtext>
+        <changelogtext>Cherry-pick of upstream NetworkHelper/OkHttpExtensions/HttpSource so 1.6 extensions run, not just install</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.0.7" changeDate="May 12,2026">
         <changelogtext>[b]New: Library Source Badge[/b]</changelogtext>
         <changelogtext>Show the source name as a badge on library covers, with a new toggle in Library settings</changelogtext>
