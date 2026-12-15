@@ -9,12 +9,18 @@ import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
-import eu.kanade.tachiyomi.network.parseAs
 import exh.source.BlacklistedSources
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.protobuf.ProtoBuf
+import okio.Buffer
+import okio.GzipSource
+import okio.buffer
 import logcat.LogPriority
 import mihon.domain.extensionrepo.interactor.GetExtensionRepo
 import mihon.domain.extensionrepo.interactor.UpdateExtensionRepo
@@ -57,18 +63,112 @@ internal class ExtensionApi {
     private suspend fun getExtensions(extRepo: ExtensionRepo): List<Extension.Available> {
         val repoBaseUrl = extRepo.baseUrl
         return try {
-            val response = networkService.client
-                .newCall(GET("$repoBaseUrl/index.min.json"))
-                .awaitSuccess()
-
-            with(json) {
-                response
-                    .parseAs<List<ExtensionJsonObject>>()
-                    .toExtensions(repoBaseUrl)
-            }
+            fetchExtensions(repoBaseUrl)
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "Failed to get extensions from $repoBaseUrl" }
             emptyList()
+        }
+    }
+
+    /**
+     * Resolves the effective index for a repo:
+     * - repo.json may point at a v2 index via `index_v2` (protobuf stores)
+     * - otherwise prefer `index.pb`, falling back to the legacy `index.min.json` array
+     */
+    private suspend fun fetchExtensions(repoBaseUrl: String): List<Extension.Available> {
+        val indexUrl = repoIndexV2Url(repoBaseUrl)
+            ?: if (indexExists(repoFileUrl(repoBaseUrl, "index.pb"))) {
+                repoFileUrl(repoBaseUrl, "index.pb")
+            } else {
+                repoFileUrl(repoBaseUrl, "index.min.json")
+            }
+        return fetchFromIndexUrl(indexUrl, repoBaseUrl)
+    }
+
+    /** Join a repo base URL with a file name, tolerating a trailing slash on the base. */
+    private fun repoFileUrl(repoBaseUrl: String, name: String): String {
+        return "${repoBaseUrl.trimEnd('/')}/$name"
+    }
+
+    private suspend fun fetchFromIndexUrl(
+        indexUrl: String,
+        repoBaseUrl: String,
+    ): List<Extension.Available> {
+        val bytes = fetchIndexBytes(indexUrl)
+        return when (bytes.firstOrNull()) {
+            // "[" -> legacy JSON array. Keiyoushi keeps only a stub here, so try
+            // rewriting to repo.json first (upstream ExtensionStoreService behaviour)
+            0x5B.toByte() -> {
+                val mapped = fetchFromRepoJson(repoBaseUrl)
+                if (mapped != null) {
+                    mapped
+                } else {
+                    with(json) {
+                        decodeFromString<List<ExtensionJsonObject>>(bytes.decodeToString())
+                    }.toExtensions(repoBaseUrl)
+                }
+            }
+            // "{" -> JSON object: legacy repo pointer or protobuf store served as JSON
+            0x7B.toByte() -> {
+                val indexV2 = (json.parseToJsonElement(bytes.decodeToString()) as? JsonObject)
+                    ?.get("index_v2")
+                    ?.let { if (it is JsonPrimitive) it.content else null }
+                if (indexV2 != null) {
+                    fetchFromIndexUrl(indexV2, repoBaseUrl)
+                } else {
+                    json.decodeFromString<ExtensionStoreIndex>(bytes.decodeToString())
+                        .toAvailableExtensions(repoBaseUrl)
+                }
+            }
+            // anything else -> protobuf (handles gzipped index.pb too)
+            else -> ProtoBuf.decodeFromByteArray(ExtensionStoreIndex.serializer(), bytes)
+                .toAvailableExtensions(repoBaseUrl)
+        }
+    }
+
+    private suspend fun repoIndexV2Url(repoBaseUrl: String): String? {
+        return try {
+            val response = networkService.client
+                .newCall(GET(repoFileUrl(repoBaseUrl, "repo.json")))
+                .awaitSuccess()
+            response.body.source().use { source ->
+                source.readUtf8()
+            }.let { text ->
+                (json.parseToJsonElement(text) as? JsonObject)
+                    ?.get("index_v2")
+                    ?.let { if (it is JsonPrimitive) it.content else null }
+            }
+        } catch (e: Throwable) {
+            logcat(LogPriority.WARN) { "No index_v2 for $repoBaseUrl" }
+            null
+        }
+    }
+
+    private suspend fun fetchFromRepoJson(repoBaseUrl: String): List<Extension.Available>? {
+        val indexV2 = repoIndexV2Url(repoBaseUrl) ?: return null
+        return try {
+            fetchFromIndexUrl(indexV2, repoBaseUrl)
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun indexExists(url: String): Boolean {
+        return try {
+            networkService.client.newCall(GET(url)).awaitSuccess().use { true }
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    private suspend fun fetchIndexBytes(url: String): ByteArray {
+        val response = networkService.client.newCall(GET(url)).awaitSuccess()
+        val raw = response.body.source().readByteArray()
+        // gzip magic 0x1f 0x8b
+        return if (raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()) {
+            GzipSource(Buffer().write(raw)).buffer().readByteArray()
+        } else {
+            raw
         }
     }
 
@@ -126,7 +226,7 @@ internal class ExtensionApi {
         return this
             .filter {
                 val libVersion = it.extractLibVersion()
-                libVersion >= ExtensionLoader.LIB_VERSION_MIN && libVersion <= ExtensionLoader.LIB_VERSION_MAX
+                libVersion in ExtensionLoader.SUPPORTED_LIB_VERSIONS
             }
             .map {
                 Extension.Available(
@@ -146,7 +246,11 @@ internal class ExtensionApi {
     }
 
     fun getApkUrl(extension: Extension.Available): String {
-        return "${extension.repoUrl}/apk/${extension.apkName}"
+        return if (extension.apkName.startsWith("http")) {
+            extension.apkName
+        } else {
+            "${extension.repoUrl}/apk/${extension.apkName}"
+        }
     }
 
     private fun ExtensionJsonObject.extractLibVersion(): Double {

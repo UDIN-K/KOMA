@@ -22,6 +22,9 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven(url = "https://www.jitpack.io")
+        // Local mirror for FlexibleAdapter (jitpack build dead) — only if present
+        val faMirror = file("/home/udin/m2-local")
+        if (faMirror.exists()) maven(url = faMirror.toURI())
     }
 }
 
